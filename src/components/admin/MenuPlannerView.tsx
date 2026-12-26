@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
-  Copy,
   Save,
   Send,
   Sparkles,
@@ -15,11 +14,13 @@ import {
 import { formatRuleRange, validateMealSlot, validateWeeklyMenu } from '../../../shared/ratioValidator.ts';
 import {
   type Category,
+  type CategoryGroup,
   DAY_LABELS,
   DAY_SHORT_LABELS,
   type Dish,
   MEAL_TYPE_LABELS,
   MEAL_TYPE_ORDER,
+  type MealGroupRule,
   type MealRule,
   type MealSlot,
   type MealType,
@@ -47,12 +48,13 @@ export function MenuPlannerView({
   const [weekStart, setWeekStart] = useState(initialWeek);
   const [categories, setCategories] = useState<Category[]>([]);
   const [rules, setRules] = useState<MealRule[]>([]);
+  const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>([]);
+  const [groupRules, setGroupRules] = useState<MealGroupRule[]>([]);
   const [dishes, setDishes] = useState<Dish[]>([]);
   const [menu, setMenu] = useState<WeeklyMenu | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [publishing, setPublishing] = useState(false);
-  const [copying, setCopying] = useState(false);
   const [dirty, setDirty] = useState(false);
 
   const [selectedDay, setSelectedDay] = useState(1);
@@ -71,6 +73,8 @@ export function MenuPlannerView({
       setMenu(menuRes.menu);
       setCategories(menuRes.categories);
       setRules(menuRes.rules);
+      setCategoryGroups(menuRes.category_groups ?? []);
+      setGroupRules(menuRes.group_rules ?? []);
       setDishes(dishRes.dishes);
       setDirty(false);
     } catch (err) {
@@ -86,8 +90,8 @@ export function MenuPlannerView({
 
   const weeklyValidation = useMemo(() => {
     if (!menu) return null;
-    return validateWeeklyMenu(menu.slots, rules, categories);
-  }, [menu, rules, categories]);
+    return validateWeeklyMenu(menu.slots, rules, categories, categoryGroups, groupRules);
+  }, [menu, rules, categories, categoryGroups, groupRules]);
 
   const slotMap = useMemo(() => {
     const map = new Map<string, MealSlot>();
@@ -222,27 +226,6 @@ export function MenuPlannerView({
     }
   };
 
-  const handleCopyLastWeek = async () => {
-    if (copying) return;
-    const prevWeek = addDaysLocal(weekStart, -7);
-    if (!window.confirm(`确定要从上一周（${formatWeekRangeLabel(prevWeek)}）复制食谱到本周吗？当前未保存的修改会被覆盖。`)) {
-      return;
-    }
-    setCopying(true);
-    try {
-      const res = await api.copyMenuFrom(weekStart, prevWeek);
-      if (res.menu) setMenu(res.menu);
-      setDirty(false);
-      setPublishErrors([]);
-      onNotify('success', `已复制 ${formatWeekRangeLabel(prevWeek)} 的食谱，可直接微调后发布`);
-      onDataChanged();
-    } catch (err) {
-      onNotify('error', err instanceof Error ? err.message : '复制上周食谱失败');
-    } finally {
-      setCopying(false);
-    }
-  };
-
   const jumpToSlot = (key: string) => {
     const [dStr] = key.split('-');
     setSelectedDay(Number(dStr));
@@ -305,16 +288,6 @@ export function MenuPlannerView({
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              disabled={copying || loading}
-              onClick={handleCopyLastWeek}
-              className="warm-btn-secondary text-xs md:text-sm py-2"
-            >
-              <Copy className="h-4 w-4" />
-              {copying ? '复制中…' : '复制上周'}
-            </button>
-
             <button
               type="button"
               disabled={saving || loading}
@@ -489,7 +462,7 @@ export function MenuPlannerView({
               note: '',
               dishes: [],
             };
-            const val = validateMealSlot(slot, rules, categories);
+            const val = validateMealSlot(slot, rules, categories, categoryGroups, groupRules);
             const isHighlighted = highlightKey === key;
 
             return (
@@ -571,26 +544,50 @@ export function MenuPlannerView({
                     />
                   </div>
                 ) : (
-                  /* 实时分类配比胶囊 */
-                  <div className="flex flex-wrap gap-1.5">
-                    {val.details.map((d) => {
-                      const pillStyle =
-                        d.status === 'ok'
-                          ? 'bg-[#EEF5F0] border-[#C9DFD1] text-[#3F6B56]'
-                          : d.status === 'under'
-                            ? 'bg-[#FDF4E4] border-[#EED3A3] text-[#9A6019]'
-                            : 'bg-[#FBECEB] border-[#EBC0BD] text-[#A23B3B]';
-                      return (
-                        <span
-                          key={d.category_id}
-                          title={d.message}
-                          className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${pillStyle}`}
-                        >
-                          {d.category_name} {d.actual}/{formatRuleRange(d.min_count, d.max_count)}
-                          {d.status === 'ok' ? ' ✓' : d.status === 'under' ? ' 缺' : ' 多'}
-                        </span>
-                      );
-                    })}
+                  /* 实时组合与分类配比胶囊 */
+                  <div className="space-y-1.5">
+                    {val.group_details.length > 0 && (
+                      <div className="flex flex-wrap gap-1.5">
+                        {val.group_details.map((g) => {
+                          const pillStyle =
+                            g.status === 'ok'
+                              ? 'bg-[#E3F1E8] border-[#6EA084] text-[#2F5D46]'
+                              : g.status === 'under'
+                                ? 'bg-[#FDF0D5] border-[#D99B3F] text-[#8E5611]'
+                                : 'bg-[#FBE4E2] border-[#CC6B65] text-[#962F2B]';
+                          return (
+                            <span
+                              key={`g-${g.group_id}`}
+                              title={g.message}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${pillStyle}`}
+                            >
+                              {g.group_name}合计 {g.actual}/{formatRuleRange(g.min_count, g.max_count)}
+                              {g.status === 'ok' ? ' ✓' : g.status === 'under' ? ' 缺' : ' 多'}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                    <div className="flex flex-wrap gap-1.5">
+                      {val.details.map((d) => {
+                        const pillStyle =
+                          d.status === 'ok'
+                            ? 'bg-[#EEF5F0] border-[#C9DFD1] text-[#3F6B56]'
+                            : d.status === 'under'
+                              ? 'bg-[#FDF4E4] border-[#EED3A3] text-[#9A6019]'
+                              : 'bg-[#FBECEB] border-[#EBC0BD] text-[#A23B3B]';
+                        return (
+                          <span
+                            key={d.category_id}
+                            title={d.message}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold ${pillStyle}`}
+                          >
+                            {d.category_name} {d.actual}/{formatRuleRange(d.min_count, d.max_count)}
+                            {d.status === 'ok' ? ' ✓' : d.status === 'under' ? ' 缺' : ' 多'}
+                          </span>
+                        );
+                      })}
+                    </div>
                   </div>
                 )}
 

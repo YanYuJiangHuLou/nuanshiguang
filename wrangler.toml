@@ -5,5 +5,5 @@ pages_build_output_dir = "dist"
 [[d1_databases]]
 binding = "DB"
 database_name = "meal-planner-db"
-database_id = "local-dev-placeholder"
+database_id = "f36c6d9f-836f-4970-948c-ea7149a1b2f4"
 migrations_dir = "migrations"

@@ -5,12 +5,15 @@ import {
   type AdminMenuDraftInput,
   type Category,
   type CategoryColorKey,
+  type CategoryGroup,
   type DishAnalyticsItem,
   type DishComment,
   type Feedback,
+  type MealGroupRule,
   type MealRule,
   type MealSlot,
   type MealType,
+  MEAL_TYPE_LABELS,
   MEAL_TYPE_ORDER,
   type RatingScore,
   type SlotDish,
@@ -128,6 +131,36 @@ async function loadRules(db: D1Database): Promise<MealRule[]> {
   const res = await db
     .prepare('SELECT id, meal_type, category_id, min_count, max_count FROM meal_rules ORDER BY meal_type, category_id')
     .all<MealRule>();
+  return res.results ?? [];
+}
+
+async function loadCategoryGroups(db: D1Database): Promise<CategoryGroup[]> {
+  const [groupsRes, membersRes] = await Promise.all([
+    db
+      .prepare('SELECT id, name, sort_order FROM category_groups ORDER BY sort_order ASC, id ASC')
+      .all<{ id: number; name: string; sort_order: number }>(),
+    db
+      .prepare('SELECT group_id, category_id FROM category_group_members ORDER BY group_id ASC, category_id ASC')
+      .all<{ group_id: number; category_id: number }>(),
+  ]);
+
+  const memberMap = new Map<number, number[]>();
+  for (const m of membersRes.results ?? []) {
+    const arr = memberMap.get(m.group_id);
+    if (arr) arr.push(m.category_id);
+    else memberMap.set(m.group_id, [m.category_id]);
+  }
+
+  return (groupsRes.results ?? []).map((g) => ({
+    ...g,
+    category_ids: memberMap.get(g.id) ?? [],
+  }));
+}
+
+async function loadGroupRules(db: D1Database): Promise<MealGroupRule[]> {
+  const res = await db
+    .prepare('SELECT id, meal_type, group_id, min_count, max_count FROM meal_group_rules ORDER BY meal_type, group_id')
+    .all<MealGroupRule>();
   return res.results ?? [];
 }
 
@@ -465,9 +498,11 @@ app.get('/bootstrap', async (c) => {
     : today.weekStart;
   const clientId = getClientId(c);
 
-  const [categories, rules, menu, publishedRes] = await Promise.all([
+  const [categories, rules, categoryGroups, groupRules, menu, publishedRes] = await Promise.all([
     loadCategories(c.env.DB),
     loadRules(c.env.DB),
+    loadCategoryGroups(c.env.DB),
+    loadGroupRules(c.env.DB),
     loadWeeklyMenu(c.env.DB, weekStart, { publishedOnly: true, clientId }),
     c.env.DB.prepare(
       'SELECT week_start, title, published_at FROM weekly_menus WHERE status = \'published\' ORDER BY week_start DESC LIMIT 24'
@@ -480,6 +515,8 @@ app.get('/bootstrap', async (c) => {
     today_day_of_week: today.dayOfWeek,
     categories,
     rules,
+    category_groups: categoryGroups,
+    group_rules: groupRules,
     menu,
     published_weeks: publishedRes.results ?? [],
   });
@@ -856,9 +893,11 @@ app.get('/admin/menus/:weekStart', async (c) => {
     return c.json({ error: '无效的周日期格式' }, 400);
   }
   const weekStart = normalizeWeekStart(rawWeek);
-  const [categories, rules, menu] = await Promise.all([
+  const [categories, rules, categoryGroups, groupRules, menu] = await Promise.all([
     loadCategories(c.env.DB),
     loadRules(c.env.DB),
+    loadCategoryGroups(c.env.DB),
+    loadGroupRules(c.env.DB),
     loadWeeklyMenu(c.env.DB, weekStart, { publishedOnly: false }),
   ]);
 
@@ -873,8 +912,15 @@ app.get('/admin/menus/:weekStart', async (c) => {
     slots: createEmptySlots(),
   };
 
-  const validation = validateWeeklyMenu(effectiveMenu.slots, rules, categories);
-  return c.json({ menu: effectiveMenu, validation, categories, rules });
+  const validation = validateWeeklyMenu(effectiveMenu.slots, rules, categories, categoryGroups, groupRules);
+  return c.json({
+    menu: effectiveMenu,
+    validation,
+    categories,
+    rules,
+    category_groups: categoryGroups,
+    group_rules: groupRules,
+  });
 });
 
 app.put('/admin/menus/:weekStart', async (c) => {
@@ -986,13 +1032,17 @@ app.put('/admin/menus/:weekStart', async (c) => {
     }
   }
 
-  const [categories, rules, savedMenu] = await Promise.all([
+  const [categories, rules, categoryGroups, groupRules, savedMenu] = await Promise.all([
     loadCategories(c.env.DB),
     loadRules(c.env.DB),
+    loadCategoryGroups(c.env.DB),
+    loadGroupRules(c.env.DB),
     loadWeeklyMenu(c.env.DB, weekStart, { publishedOnly: false }),
   ]);
 
-  const validation = savedMenu ? validateWeeklyMenu(savedMenu.slots, rules, categories) : null;
+  const validation = savedMenu
+    ? validateWeeklyMenu(savedMenu.slots, rules, categories, categoryGroups, groupRules)
+    : null;
   return c.json({ ok: true, menu: savedMenu, validation });
 });
 
@@ -1002,9 +1052,11 @@ app.post('/admin/menus/:weekStart/publish', async (c) => {
     return c.json({ error: '无效的周日期格式' }, 400);
   }
   const weekStart = normalizeWeekStart(rawWeek);
-  const [categories, rules, menu] = await Promise.all([
+  const [categories, rules, categoryGroups, groupRules, menu] = await Promise.all([
     loadCategories(c.env.DB),
     loadRules(c.env.DB),
+    loadCategoryGroups(c.env.DB),
+    loadGroupRules(c.env.DB),
     loadWeeklyMenu(c.env.DB, weekStart, { publishedOnly: false }),
   ]);
 
@@ -1012,7 +1064,7 @@ app.post('/admin/menus/:weekStart/publish', async (c) => {
     return c.json({ error: '请先保存本周草稿后再发布' }, 400);
   }
 
-  const validation = validateWeeklyMenu(menu.slots, rules, categories);
+  const validation = validateWeeklyMenu(menu.slots, rules, categories, categoryGroups, groupRules);
   if (!validation.valid) {
     return c.json(
       {
@@ -1048,77 +1100,6 @@ app.post('/admin/menus/:weekStart/unpublish', async (c) => {
     .run();
   const updated = await loadWeeklyMenu(c.env.DB, weekStart, { publishedOnly: false });
   return c.json({ ok: true, menu: updated });
-});
-
-app.post('/admin/menus/:weekStart/copy-from', async (c) => {
-  const rawWeek = c.req.param('weekStart');
-  if (!isValidDateStr(rawWeek)) {
-    return c.json({ error: '无效的目标周日期' }, 400);
-  }
-  const targetWeek = normalizeWeekStart(rawWeek);
-  const body = await c.req.json<{ source_week?: string }>().catch(() => ({} as { source_week?: string }));
-  const sourceWeek = body.source_week && isValidDateStr(body.source_week)
-    ? normalizeWeekStart(body.source_week)
-    : addDays(targetWeek, -7);
-
-  const sourceMenu = await loadWeeklyMenu(c.env.DB, sourceWeek, { publishedOnly: false });
-  if (!sourceMenu) {
-    return c.json({ error: `未找到 ${sourceWeek} 这一周的食谱` }, 404);
-  }
-
-  await c.env.DB.prepare(
-    `INSERT INTO weekly_menus (week_start, title, status, note, updated_at)
-     VALUES (?, ?, 'draft', ?, datetime('now', '+8 hours'))
-     ON CONFLICT(week_start) DO UPDATE SET
-       note = excluded.note,
-       updated_at = datetime('now', '+8 hours')`
-  )
-    .bind(targetWeek, sourceMenu.title ? `${sourceMenu.title}（复制）` : '', sourceMenu.note)
-    .run();
-
-  const targetRow = await c.env.DB.prepare('SELECT id FROM weekly_menus WHERE week_start = ?')
-    .bind(targetWeek)
-    .first<{ id: number }>();
-
-  if (!targetRow) {
-    return c.json({ error: '复制食谱失败' }, 500);
-  }
-
-  const slotMap = await ensureMenuSlots(c.env.DB, targetRow.id);
-
-  for (const srcSlot of sourceMenu.slots) {
-    const slotId = slotMap.get(`${srcSlot.day_of_week}-${srcSlot.meal_type}`);
-    if (!slotId) continue;
-
-    await c.env.DB.prepare(
-      'UPDATE meal_slots SET is_special = ?, special_label = ?, note = ? WHERE id = ?'
-    )
-      .bind(srcSlot.is_special ? 1 : 0, srcSlot.special_label, srcSlot.note, slotId)
-      .run();
-
-    const stmts: D1PreparedStatement[] = [
-      c.env.DB.prepare('DELETE FROM meal_slot_dishes WHERE meal_slot_id = ?').bind(slotId),
-    ];
-    srcSlot.dishes.forEach((d, idx) => {
-      stmts.push(
-        c.env.DB.prepare('INSERT OR IGNORE INTO meal_slot_dishes (meal_slot_id, dish_id, sort_order) VALUES (?, ?, ?)').bind(
-          slotId,
-          d.dish_id,
-          idx + 1
-        )
-      );
-    });
-    await c.env.DB.batch(stmts);
-  }
-
-  const [categories, rules, copiedMenu] = await Promise.all([
-    loadCategories(c.env.DB),
-    loadRules(c.env.DB),
-    loadWeeklyMenu(c.env.DB, targetWeek, { publishedOnly: false }),
-  ]);
-
-  const validation = copiedMenu ? validateWeeklyMenu(copiedMenu.slots, rules, categories) : null;
-  return c.json({ ok: true, source_week: sourceWeek, menu: copiedMenu, validation });
 });
 
 // ---- 菜品库 CRUD ----
@@ -1335,12 +1316,14 @@ app.delete('/admin/categories/:id', async (c) => {
 });
 
 app.put('/admin/rules', async (c) => {
-  const body = await c.req.json<{ rules?: MealRule[] }>().catch(() => null);
+  const body = await c.req
+    .json<{ rules?: MealRule[]; group_rules?: MealGroupRule[] }>()
+    .catch(() => null);
   if (!body || !Array.isArray(body.rules)) {
     return c.json({ error: '配比规则格式不正确' }, 400);
   }
 
-  const stmts: D1PreparedStatement[] = [];
+  const normalizedRules: { meal_type: MealType; category_id: number; min: number; max: number | null }[] = [];
   for (const r of body.rules) {
     if (!VALID_MEAL_TYPES.has(r.meal_type)) {
       return c.json({ error: '无效的餐次类型' }, 400);
@@ -1356,7 +1339,71 @@ app.put('/admin/rules', async (c) => {
     if (max !== null && (!Number.isInteger(max) || max < min)) {
       return c.json({ error: '最多数量必须大于或等于最少数量（留空表示不限）' }, 400);
     }
+    normalizedRules.push({ meal_type: r.meal_type, category_id: r.category_id, min, max });
+  }
 
+  const normalizedGroupRules: { meal_type: MealType; group_id: number; min: number; max: number | null }[] = [];
+  if (Array.isArray(body.group_rules)) {
+    for (const gr of body.group_rules) {
+      if (!VALID_MEAL_TYPES.has(gr.meal_type)) {
+        return c.json({ error: '无效的餐次类型' }, 400);
+      }
+      if (!Number.isInteger(gr.group_id) || gr.group_id <= 0) {
+        return c.json({ error: '无效的分组 ID' }, 400);
+      }
+      const min = Number(gr.min_count);
+      const max = gr.max_count === null || gr.max_count === undefined ? null : Number(gr.max_count);
+      if (!Number.isInteger(min) || min < 0) {
+        return c.json({ error: '组合最少数量必须是不小于 0 的整数' }, 400);
+      }
+      if (max !== null && (!Number.isInteger(max) || max < min)) {
+        return c.json({ error: '组合最多数量必须大于或等于最少数量（留空表示不限）' }, 400);
+      }
+      normalizedGroupRules.push({ meal_type: gr.meal_type, group_id: gr.group_id, min, max });
+    }
+  }
+
+  // 冲突校验：确保组规则区间与组内各子分类区间存在可行交集
+  if (normalizedGroupRules.length > 0) {
+    const groups = await loadCategoryGroups(c.env.DB);
+    const groupMap = new Map(groups.map((g) => [g.id, g]));
+    const ruleMap = new Map(normalizedRules.map((r) => [`${r.meal_type}-${r.category_id}`, r]));
+
+    for (const gr of normalizedGroupRules) {
+      const grp = groupMap.get(gr.group_id);
+      if (!grp || grp.category_ids.length === 0) continue;
+
+      let sumMin = 0;
+      let sumMax = 0;
+      let allFiniteMax = true;
+      for (const catId of grp.category_ids) {
+        const mr = ruleMap.get(`${gr.meal_type}-${catId}`);
+        sumMin += mr ? mr.min : 0;
+        if (mr && mr.max !== null) {
+          sumMax += mr.max;
+        } else {
+          allFiniteMax = false;
+        }
+      }
+
+      const mealLabel = MEAL_TYPE_LABELS[gr.meal_type];
+      if (gr.max !== null && gr.max < sumMin) {
+        return c.json(
+          { error: `${mealLabel}「${grp.name}」最多 ${gr.max} 道，但组内分类最少要求合计已有 ${sumMin} 道，无法同时满足` },
+          400
+        );
+      }
+      if (allFiniteMax && gr.min > sumMax) {
+        return c.json(
+          { error: `${mealLabel}「${grp.name}」最少 ${gr.min} 道，但组内分类最多合计只有 ${sumMax} 道，无法同时满足` },
+          400
+        );
+      }
+    }
+  }
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const r of normalizedRules) {
     stmts.push(
       c.env.DB.prepare(
         `INSERT INTO meal_rules (meal_type, category_id, min_count, max_count)
@@ -1364,7 +1411,18 @@ app.put('/admin/rules', async (c) => {
          ON CONFLICT(meal_type, category_id) DO UPDATE SET
            min_count = excluded.min_count,
            max_count = excluded.max_count`
-      ).bind(r.meal_type, r.category_id, min, max)
+      ).bind(r.meal_type, r.category_id, r.min, r.max)
+    );
+  }
+  for (const gr of normalizedGroupRules) {
+    stmts.push(
+      c.env.DB.prepare(
+        `INSERT INTO meal_group_rules (meal_type, group_id, min_count, max_count)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(meal_type, group_id) DO UPDATE SET
+           min_count = excluded.min_count,
+           max_count = excluded.max_count`
+      ).bind(gr.meal_type, gr.group_id, gr.min, gr.max)
     );
   }
 
@@ -1372,8 +1430,11 @@ app.put('/admin/rules', async (c) => {
     await c.env.DB.batch(stmts);
   }
 
-  const rules = await loadRules(c.env.DB);
-  return c.json({ ok: true, rules });
+  const [rules, groupRules] = await Promise.all([
+    loadRules(c.env.DB),
+    loadGroupRules(c.env.DB),
+  ]);
+  return c.json({ ok: true, rules, group_rules: groupRules });
 });
 
 // ---- 反馈看板与处理接口 ----

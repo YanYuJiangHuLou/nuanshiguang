@@ -4,9 +4,11 @@ import type {
   BootstrapResponse,
   Category,
   CategoryColorKey,
+  CategoryGroup,
   Dish,
   DishComment,
   Feedback,
+  MealGroupRule,
   MealRule,
   RatingScore,
   WeeklyMenu,
@@ -141,6 +143,8 @@ export const api = {
     validation: WeeklyMenuValidation;
     categories: Category[];
     rules: MealRule[];
+    category_groups: CategoryGroup[];
+    group_rules: MealGroupRule[];
   }> {
     return request(`/api/admin/menus/${weekStart}`);
   },
@@ -164,16 +168,6 @@ export const api = {
   unpublishMenu(weekStart: string): Promise<{ ok: true; menu: WeeklyMenu }> {
     return request(`/api/admin/menus/${weekStart}/unpublish`, {
       method: 'POST',
-    });
-  },
-
-  copyMenuFrom(
-    targetWeek: string,
-    sourceWeek?: string
-  ): Promise<{ ok: true; source_week: string; menu: WeeklyMenu; validation: WeeklyMenuValidation | null }> {
-    return request(`/api/admin/menus/${targetWeek}/copy-from`, {
-      method: 'POST',
-      body: JSON.stringify(sourceWeek ? { source_week: sourceWeek } : {}),
     });
   },
 
@@ -238,10 +232,13 @@ export const api = {
     return request(`/api/admin/categories/${id}`, { method: 'DELETE' });
   },
 
-  saveRules(rules: MealRule[]): Promise<{ ok: true; rules: MealRule[] }> {
+  saveRules(
+    rules: MealRule[],
+    groupRules: MealGroupRule[] = []
+  ): Promise<{ ok: true; rules: MealRule[]; group_rules: MealGroupRule[] }> {
     return request('/api/admin/rules', {
       method: 'PUT',
-      body: JSON.stringify({ rules }),
+      body: JSON.stringify({ rules, group_rules: groupRules }),
     });
   },
 

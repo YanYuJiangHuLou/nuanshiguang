@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { formatRuleRange, validateMealSlot, validateWeeklyMenu } from './ratioValidator.ts';
-import type { Category, MealRule } from './types.ts';
+import type { Category, CategoryGroup, MealGroupRule, MealRule } from './types.ts';
 
 const categories: Category[] = [
   { id: 1, name: '荤菜', color_key: 'terracotta', sort_order: 1 },
@@ -118,4 +118,90 @@ test('validateWeeklyMenu checks all 21 slots even if some are omitted', () => {
   assert.equal(weekly.invalid_count, 1);
   assert.equal(weekly.violations[0].day_of_week, 7);
   assert.equal(weekly.violations[0].meal_type, 'breakfast');
+});
+
+test('hot stir-fry group rule validates combined total alongside individual limits', () => {
+  const hotGroups: CategoryGroup[] = [
+    { id: 1, name: '热炒', sort_order: 1, category_ids: [1, 2, 3] },
+  ];
+  const flexRules: MealRule[] = [
+    { meal_type: 'lunch', category_id: 1, min_count: 1, max_count: 2 },
+    { meal_type: 'lunch', category_id: 2, min_count: 0, max_count: 2 },
+    { meal_type: 'lunch', category_id: 3, min_count: 1, max_count: 2 },
+  ];
+  const groupRules: MealGroupRule[] = [
+    { meal_type: 'lunch', group_id: 1, min_count: 3, max_count: 3 },
+  ];
+
+  // 单类都达标 (1荤, 0半荤, 1素)，但热炒合计 2 < 3
+  const under = validateMealSlot(
+    {
+      day_of_week: 1,
+      meal_type: 'lunch',
+      is_special: false,
+      dishes: [{ category_id: 1 }, { category_id: 3 }],
+    },
+    flexRules,
+    categories,
+    hotGroups,
+    groupRules
+  );
+  assert.equal(under.valid, false);
+  assert.equal(under.violations.length, 0);
+  assert.equal(under.group_violations.length, 1);
+  assert.equal(under.group_violations[0].group_name, '热炒');
+  assert.equal(under.group_violations[0].status, 'under');
+  assert.match(under.summary, /热炒缺1/);
+
+  // 单类都达标 (2荤, 1半荤, 1素)，但热炒合计 4 > 3
+  const over = validateMealSlot(
+    {
+      day_of_week: 1,
+      meal_type: 'lunch',
+      is_special: false,
+      dishes: [{ category_id: 1 }, { category_id: 1 }, { category_id: 2 }, { category_id: 3 }],
+    },
+    flexRules,
+    categories,
+    hotGroups,
+    groupRules
+  );
+  assert.equal(over.valid, false);
+  assert.equal(over.group_violations[0].status, 'over');
+  assert.match(over.summary, /热炒多1/);
+
+  // 单类与热炒合计 3 均达标 (1荤, 1半荤, 1素)
+  const ok = validateMealSlot(
+    {
+      day_of_week: 1,
+      meal_type: 'lunch',
+      is_special: false,
+      dishes: [{ category_id: 1 }, { category_id: 2 }, { category_id: 3 }],
+    },
+    flexRules,
+    categories,
+    hotGroups,
+    groupRules
+  );
+  assert.equal(ok.valid, true);
+  assert.equal(ok.group_details[0].actual, 3);
+  assert.equal(ok.group_details[0].status, 'ok');
+
+  // 特殊餐豁免热炒与所有单类限制
+  const special = validateMealSlot(
+    {
+      day_of_week: 5,
+      meal_type: 'lunch',
+      is_special: true,
+      special_label: '聚餐日',
+      dishes: [],
+    },
+    flexRules,
+    categories,
+    hotGroups,
+    groupRules
+  );
+  assert.equal(special.valid, true);
+  assert.equal(special.group_details.length, 0);
+  assert.equal(special.group_violations.length, 0);
 });

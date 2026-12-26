@@ -34,6 +34,21 @@ export interface MealRule {
   max_count: number | null;
 }
 
+export interface CategoryGroup {
+  id: number;
+  name: string;
+  sort_order: number;
+  category_ids: number[];
+}
+
+export interface MealGroupRule {
+  id?: number;
+  meal_type: MealType;
+  group_id: number;
+  min_count: number;
+  max_count: number | null;
+}
+
 export interface Dish {
   id: number;
   name: string;
@@ -110,6 +125,17 @@ export interface CategoryRatioDetail {
   message: string;
 }
 
+export interface GroupRatioDetail {
+  group_id: number;
+  group_name: string;
+  category_ids: number[];
+  actual: number;
+  min_count: number;
+  max_count: number | null;
+  status: 'ok' | 'under' | 'over';
+  message: string;
+}
+
 export interface MealSlotValidation {
   day_of_week: number;
   meal_type: MealType;
@@ -117,6 +143,8 @@ export interface MealSlotValidation {
   status: 'ok' | 'special' | 'invalid';
   details: CategoryRatioDetail[];
   violations: CategoryRatioDetail[];
+  group_details: GroupRatioDetail[];
+  group_violations: GroupRatioDetail[];
   summary: string;
 }
 
@@ -165,6 +193,8 @@ export interface BootstrapResponse {
   today_day_of_week: number;
   categories: Category[];
   rules: MealRule[];
+  category_groups: CategoryGroup[];
+  group_rules: MealGroupRule[];
   menu: WeeklyMenu | null;
   published_weeks: { week_start: string; title: string; published_at: string | null }[];
 }

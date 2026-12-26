@@ -4,8 +4,10 @@ import { formatRuleRange } from '../../../shared/ratioValidator.ts';
 import {
   type Category,
   type CategoryColorKey,
+  type CategoryGroup,
   MEAL_TYPE_LABELS,
   MEAL_TYPE_ORDER,
+  type MealGroupRule,
   type MealRule,
   type MealType,
 } from '../../../shared/types.ts';
@@ -22,6 +24,8 @@ interface RulesSettingsViewProps {
 export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsViewProps) {
   const [categories, setCategories] = useState<Category[]>([]);
   const [rules, setRules] = useState<MealRule[]>([]);
+  const [categoryGroups, setCategoryGroups] = useState<CategoryGroup[]>([]);
+  const [groupRules, setGroupRules] = useState<MealGroupRule[]>([]);
   const [loading, setLoading] = useState(true);
   const [savingRules, setSavingRules] = useState(false);
 
@@ -32,6 +36,8 @@ export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsVi
 
   // 规则表单本地状态：key = `${mealType}-${catId}`
   const [ruleDraft, setRuleDraft] = useState<Record<string, { min: string; max: string }>>({});
+  // 分组规则表单本地状态：key = `${mealType}-${groupId}`
+  const [groupRuleDraft, setGroupRuleDraft] = useState<Record<string, { min: string; max: string }>>({});
 
   // 管理员口令设置状态
   const [passcodeStatus, setPasscodeStatus] = useState<{ is_custom: boolean; updated_at: string | null } | null>(null);
@@ -41,7 +47,12 @@ export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsVi
   const [showPasscodes, setShowPasscodes] = useState(false);
   const [changingPasscode, setChangingPasscode] = useState(false);
 
-  const syncRuleDraft = (cats: Category[], rls: MealRule[]) => {
+  const syncRuleDraft = (
+    cats: Category[],
+    rls: MealRule[],
+    grps: CategoryGroup[] = categoryGroups,
+    gRls: MealGroupRule[] = groupRules
+  ) => {
     const map = new Map<string, MealRule>();
     for (const r of rls) {
       map.set(`${r.meal_type}-${r.category_id}`, r);
@@ -58,15 +69,36 @@ export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsVi
       }
     }
     setRuleDraft(next);
+
+    const gMap = new Map<string, MealGroupRule>();
+    for (const gr of gRls) {
+      gMap.set(`${gr.meal_type}-${gr.group_id}`, gr);
+    }
+    const nextGroups: Record<string, { min: string; max: string }> = {};
+    for (const mt of MEAL_TYPE_ORDER) {
+      for (const g of grps) {
+        const key = `${mt}-${g.id}`;
+        const existing = gMap.get(key);
+        nextGroups[key] = {
+          min: String(existing ? existing.min_count : 0),
+          max: existing && existing.max_count !== null ? String(existing.max_count) : '',
+        };
+      }
+    }
+    setGroupRuleDraft(nextGroups);
   };
 
   const loadConfig = async () => {
     setLoading(true);
     try {
       const [boot, passRes] = await Promise.all([api.bootstrap(), api.getPasscodeStatus()]);
+      const grps = boot.category_groups ?? [];
+      const gRls = boot.group_rules ?? [];
       setCategories(boot.categories);
       setRules(boot.rules);
-      syncRuleDraft(boot.categories, boot.rules);
+      setCategoryGroups(grps);
+      setGroupRules(gRls);
+      syncRuleDraft(boot.categories, boot.rules, grps, gRls);
       setPasscodeStatus(passRes);
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : '加载配置失败');
@@ -158,9 +190,22 @@ export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsVi
     }));
   };
 
+  const updateGroupDraftField = (mt: MealType, groupId: number, field: 'min' | 'max', value: string) => {
+    const cleaned = value.replace(/[^\d]/g, '');
+    const key = `${mt}-${groupId}`;
+    setGroupRuleDraft((prev) => ({
+      ...prev,
+      [key]: {
+        min: field === 'min' ? cleaned : (prev[key]?.min ?? '0'),
+        max: field === 'max' ? cleaned : (prev[key]?.max ?? ''),
+      },
+    }));
+  };
+
   const handleSaveRules = async () => {
     if (savingRules) return;
     const payload: MealRule[] = [];
+    const groupPayload: MealGroupRule[] = [];
 
     for (const mt of MEAL_TYPE_ORDER) {
       for (const c of categories) {
@@ -179,15 +224,48 @@ export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsVi
           max_count: max,
         });
       }
+
+      for (const g of categoryGroups) {
+        const key = `${mt}-${g.id}`;
+        const d = groupRuleDraft[key] ?? { min: '0', max: '' };
+        const min = d.min === '' ? 0 : Number(d.min);
+        const max = d.max === '' ? null : Number(d.max);
+        if (max !== null && max < min) {
+          onNotify('error', `${MEAL_TYPE_LABELS[mt]}「${g.name}」合计的最多数量不能小于最少数量`);
+          return;
+        }
+        // 前端提前提示明显的上下限冲突
+        const members = payload.filter((r) => r.meal_type === mt && g.category_ids.includes(r.category_id));
+        if (members.length > 0) {
+          const sumMin = members.reduce((acc, m) => acc + m.min_count, 0);
+          const allFinite = members.every((m) => m.max_count !== null);
+          const sumMax = allFinite ? members.reduce((acc, m) => acc + (m.max_count ?? 0), 0) : null;
+          if (max !== null && max < sumMin) {
+            onNotify('error', `${MEAL_TYPE_LABELS[mt]}「${g.name}」最多 ${max} 道，但组内分类最少合计已有 ${sumMin} 道，请先调整`);
+            return;
+          }
+          if (sumMax !== null && min > sumMax) {
+            onNotify('error', `${MEAL_TYPE_LABELS[mt]}「${g.name}」最少 ${min} 道，但组内分类最多合计只有 ${sumMax} 道，请先调整`);
+            return;
+          }
+        }
+        groupPayload.push({
+          meal_type: mt,
+          group_id: g.id,
+          min_count: min,
+          max_count: max,
+        });
+      }
     }
 
     setSavingRules(true);
     try {
-      const res = await api.saveRules(payload);
+      const res = await api.saveRules(payload, groupPayload);
       setRules(res.rules);
-      syncRuleDraft(categories, res.rules);
+      setGroupRules(res.group_rules ?? groupPayload);
+      syncRuleDraft(categories, res.rules, categoryGroups, res.group_rules ?? groupPayload);
       onConfigChanged();
-      onNotify('success', '三餐配比区间已保存，排菜时立即生效！');
+      onNotify('success', '三餐配比区间（含热炒合计）已保存，排菜时立即生效！');
     } catch (err) {
       onNotify('error', err instanceof Error ? err.message : '保存规则失败');
     } finally {
@@ -361,58 +439,143 @@ export function RulesSettingsView({ onConfigChanged, onNotify }: RulesSettingsVi
               </tr>
             </thead>
             <tbody>
-              {categories.map((cat) => {
-                const theme = getCategoryTheme(cat.color_key);
-                return (
-                  <tr key={cat.id} className="bg-[#FAF6F0]">
-                    <td className="px-3 py-3 rounded-l-xl border-y border-l border-[#EDE2D4]">
-                      <div className="flex items-center gap-2">
-                        <span className={`h-2.5 w-2.5 rounded-full ${theme.dot}`} />
-                        <span className="font-semibold text-sm text-[#3B312B]">{cat.name}</span>
-                      </div>
-                    </td>
-                    {MEAL_TYPE_ORDER.map((mt, idx) => {
-                      const key = `${mt}-${cat.id}`;
-                      const draft = ruleDraft[key] ?? { min: '0', max: '' };
-                      const minNum = draft.min === '' ? 0 : Number(draft.min);
-                      const maxNum = draft.max === '' ? null : Number(draft.max);
-                      const isLast = idx === MEAL_TYPE_ORDER.length - 1;
-                      return (
-                        <td
-                          key={mt}
-                          className={`px-3 py-2.5 border-y border-[#EDE2D4] ${
-                            isLast ? 'rounded-r-xl border-r' : ''
-                          }`}
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={draft.min}
-                              onChange={(e) => updateDraftField(mt, cat.id, 'min', e.target.value)}
-                              className="warm-input py-1 px-2 text-sm text-center w-12"
-                              aria-label={`${MEAL_TYPE_LABELS[mt]}${cat.name}最少`}
-                            />
-                            <span className="text-[#9A8B80] text-xs">~</span>
-                            <input
-                              type="text"
-                              inputMode="numeric"
-                              value={draft.max}
-                              onChange={(e) => updateDraftField(mt, cat.id, 'max', e.target.value)}
-                              placeholder="不限"
-                              className="warm-input py-1 px-2 text-sm text-center w-14 placeholder:text-[11px]"
-                              aria-label={`${MEAL_TYPE_LABELS[mt]}${cat.name}最多`}
-                            />
-                            <span className="text-[11px] text-[#8D7F75] ml-1 whitespace-nowrap">
-                              ({formatRuleRange(minNum, maxNum)})
-                            </span>
-                          </div>
-                        </td>
-                      );
-                    })}
-                  </tr>
-                );
-              })}
+              {(() => {
+                const groupedIds = new Set<number>();
+                const catMap = new Map(categories.map((c) => [c.id, c]));
+                for (const g of categoryGroups) {
+                  for (const cid of g.category_ids) groupedIds.add(cid);
+                }
+
+                const renderCategoryRow = (cat: Category, isChild: boolean) => {
+                  const theme = getCategoryTheme(cat.color_key);
+                  return (
+                    <tr key={cat.id} className="bg-[#FAF6F0]">
+                      <td
+                        className={`py-3 rounded-l-xl border-y border-l border-[#EDE2D4] ${
+                          isChild ? 'pl-7 pr-3' : 'px-3'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2">
+                          {isChild && <span className="text-[#C2B09C] text-xs font-mono">└</span>}
+                          <span className={`h-2.5 w-2.5 rounded-full ${theme.dot}`} />
+                          <span className="font-semibold text-sm text-[#3B312B]">{cat.name}</span>
+                        </div>
+                      </td>
+                      {MEAL_TYPE_ORDER.map((mt, idx) => {
+                        const key = `${mt}-${cat.id}`;
+                        const draft = ruleDraft[key] ?? { min: '0', max: '' };
+                        const minNum = draft.min === '' ? 0 : Number(draft.min);
+                        const maxNum = draft.max === '' ? null : Number(draft.max);
+                        const isLast = idx === MEAL_TYPE_ORDER.length - 1;
+                        return (
+                          <td
+                            key={mt}
+                            className={`px-3 py-2.5 border-y border-[#EDE2D4] ${
+                              isLast ? 'rounded-r-xl border-r' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.min}
+                                onChange={(e) => updateDraftField(mt, cat.id, 'min', e.target.value)}
+                                className="warm-input py-1 px-2 text-sm text-center w-12"
+                                aria-label={`${MEAL_TYPE_LABELS[mt]}${cat.name}最少`}
+                              />
+                              <span className="text-[#9A8B80] text-xs">~</span>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.max}
+                                onChange={(e) => updateDraftField(mt, cat.id, 'max', e.target.value)}
+                                placeholder="不限"
+                                className="warm-input py-1 px-2 text-sm text-center w-14 placeholder:text-[11px]"
+                                aria-label={`${MEAL_TYPE_LABELS[mt]}${cat.name}最多`}
+                              />
+                              <span className="text-[11px] text-[#8D7F75] ml-1 whitespace-nowrap">
+                                ({formatRuleRange(minNum, maxNum)})
+                              </span>
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                };
+
+                const rows: React.ReactNode[] = [];
+                for (const grp of categoryGroups) {
+                  const memberNames = grp.category_ids
+                    .map((id) => catMap.get(id)?.name)
+                    .filter(Boolean)
+                    .join(' + ');
+                  rows.push(
+                    <tr key={`group-${grp.id}`} className="bg-[#FDF3E7]">
+                      <td className="px-3 py-3 rounded-l-xl border-y border-l border-[#ECD1B1]">
+                        <div className="flex flex-col">
+                          <span className="font-bold text-sm text-[#A95621]">{grp.name}合计</span>
+                          {memberNames && (
+                            <span className="text-[11px] text-[#B3784C]">{memberNames}</span>
+                          )}
+                        </div>
+                      </td>
+                      {MEAL_TYPE_ORDER.map((mt, idx) => {
+                        const key = `${mt}-${grp.id}`;
+                        const draft = groupRuleDraft[key] ?? { min: '0', max: '' };
+                        const minNum = draft.min === '' ? 0 : Number(draft.min);
+                        const maxNum = draft.max === '' ? null : Number(draft.max);
+                        const isLast = idx === MEAL_TYPE_ORDER.length - 1;
+                        return (
+                          <td
+                            key={mt}
+                            className={`px-3 py-2.5 border-y border-[#ECD1B1] ${
+                              isLast ? 'rounded-r-xl border-r' : ''
+                            }`}
+                          >
+                            <div className="flex items-center gap-1.5">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.min}
+                                onChange={(e) => updateGroupDraftField(mt, grp.id, 'min', e.target.value)}
+                                className="warm-input py-1 px-2 text-sm text-center w-12 font-semibold"
+                                aria-label={`${MEAL_TYPE_LABELS[mt]}${grp.name}合计最少`}
+                              />
+                              <span className="text-[#B3784C] text-xs">~</span>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.max}
+                                onChange={(e) => updateGroupDraftField(mt, grp.id, 'max', e.target.value)}
+                                placeholder="不限"
+                                className="warm-input py-1 px-2 text-sm text-center w-14 font-semibold placeholder:text-[11px] placeholder:font-normal"
+                                aria-label={`${MEAL_TYPE_LABELS[mt]}${grp.name}合计最多`}
+                              />
+                              <span className="text-[11px] font-medium text-[#A95621] ml-1 whitespace-nowrap">
+                                ({formatRuleRange(minNum, maxNum)})
+                              </span>
+                            </div>
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  );
+                  for (const cid of grp.category_ids) {
+                    const memberCat = catMap.get(cid);
+                    if (memberCat) {
+                      rows.push(renderCategoryRow(memberCat, true));
+                    }
+                  }
+                }
+
+                for (const cat of categories) {
+                  if (!groupedIds.has(cat.id)) {
+                    rows.push(renderCategoryRow(cat, false));
+                  }
+                }
+                return rows;
+              })()}
             </tbody>
           </table>
         </div>
