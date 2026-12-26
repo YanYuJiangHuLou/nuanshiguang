@@ -1,0 +1,164 @@
+@import "tailwindcss";
+
+:root {
+  --bg-cream: #faf6f0;
+  --bg-surface: #fffdf9;
+  --bg-soft: #f3ece2;
+  --border-warm: #eadfd1;
+  --text-main: #3b312b;
+  --text-muted: #786a61;
+  --text-subtle: #a19288;
+  --accent: #d97745;
+  --accent-hover: #c56636;
+  --accent-soft: #fbeee6;
+  --sage: #5d8a73;
+  --sage-soft: #ebf3ee;
+  --amber: #c98a3b;
+  --amber-soft: #fdf4e4;
+  --rose: #c75b5b;
+  --rose-soft: #fbeceb;
+}
+
+@layer base {
+  html {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB",
+      "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif;
+    background-color: var(--bg-cream);
+    color: var(--text-main);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background:
+      radial-gradient(circle at 12% 0%, rgba(246, 226, 206, 0.55) 0%, transparent 42%),
+      radial-gradient(circle at 92% 8%, rgba(220, 236, 225, 0.48) 0%, transparent 38%),
+      var(--bg-cream);
+  }
+}
+
+.warm-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-warm);
+  border-radius: 1.25rem;
+  box-shadow: 0 4px 20px -8px rgba(88, 62, 42, 0.08);
+}
+
+.warm-card-soft {
+  background-color: #f7f1e8;
+  border: 1px solid #ebdfd0;
+  border-radius: 1rem;
+}
+
+.warm-input {
+  width: 100%;
+  border-radius: 0.875rem;
+  border: 1px solid #e3d6c6;
+  background-color: #fffdf9;
+  padding: 0.625rem 0.875rem;
+  font-size: 0.9375rem;
+  color: var(--text-main);
+  outline: none;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.warm-input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px rgba(217, 119, 69, 0.15);
+}
+
+.warm-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border-radius: 0.9rem;
+  background-color: var(--accent);
+  color: #fff;
+  font-weight: 600;
+  padding: 0.6rem 1.15rem;
+  transition: background-color 0.15s ease, transform 0.1s ease, opacity 0.15s ease;
+  cursor: pointer;
+}
+
+.warm-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.warm-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.warm-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.warm-btn-secondary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border-radius: 0.9rem;
+  background-color: #f5eee4;
+  border: 1px solid #e5d8c7;
+  color: #52443b;
+  font-weight: 500;
+  padding: 0.55rem 1rem;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+  cursor: pointer;
+}
+
+.warm-btn-secondary:hover:not(:disabled) {
+  background-color: #efe5d8;
+  border-color: #d8c6b1;
+}
+
+.warm-btn-sage {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border-radius: 0.9rem;
+  background-color: var(--sage);
+  color: #fff;
+  font-weight: 600;
+  padding: 0.6rem 1.15rem;
+  transition: background-color 0.15s ease, opacity 0.15s ease;
+  cursor: pointer;
+}
+
+.warm-btn-sage:hover:not(:disabled) {
+  background-color: #4f7763;
+}
+
+.warm-btn-sage:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.safe-pb {
+  padding-bottom: calc(5.25rem + env(safe-area-inset-bottom, 0px));
+}
+
+@media (min-width: 768px) {
+  .safe-pb {
+    padding-bottom: 3rem;
+  }
+}
+
+/* 柔和细滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-thumb {
+  background-color: #d9cbb8;
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-track {
+  background-color: transparent;
+}

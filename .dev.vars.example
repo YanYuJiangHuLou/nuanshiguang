@@ -1,0 +1,4 @@
+# 复制此文件为 .dev.vars 并填入你的管理员口令
+# 在 Cloudflare Pages 部署时，请在控制台 Settings -> Environment variables 中配置同名变量
+ADMIN_PASSCODE=123456
+AUTH_SECRET=replace-with-a-long-random-string
